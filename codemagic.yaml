@@ -67,8 +67,8 @@ workflows:
           DLC_DIR="$CM_BUILD_DIR/dlc-download"
           mkdir -p "$GAME_DIR" "$DLC_DIR"
           GDOWN="$CM_BUILD_DIR/nx-venv/bin/gdown"
-          "$GDOWN" --fuzzy "$TSR_BASE_URL" -O "$GAME_DIR/"
-          if [ -n "${TSR_UPDATE_URL:-}" ]; then "$GDOWN" --fuzzy "$TSR_UPDATE_URL" -O "$GAME_DIR/"; else echo "No update link"; fi
+          "$GDOWN" "$TSR_BASE_URL" -O "$GAME_DIR/"
+          if [ -n "${TSR_UPDATE_URL:-}" ]; then "$GDOWN" "$TSR_UPDATE_URL" -O "$GAME_DIR/"; else echo "No update link"; fi
           if [ -n "${TSR_DLC_FOLDER_URL:-}" ]; then
             "$GDOWN" --folder "$TSR_DLC_FOLDER_URL" -O "$DLC_DIR"
             find "$DLC_DIR" -type f \( -iname '*.nsp' -o -iname '*.nsz' -o -iname '*.xci' -o -iname '*.xcz' \) -exec cp {} "$GAME_DIR/" \;
