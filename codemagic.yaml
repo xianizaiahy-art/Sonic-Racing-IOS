@@ -1,0 +1,107 @@
+# Team Sonic Racing -> iPhone IPA, built on Codemagic (free M2 Mac).
+# Secrets live in a Codemagic variable group named "tsr_secrets":
+#   TSR_BASE_URL (required), TSR_UPDATE_URL (optional), TSR_DLC_FOLDER_URL (optional), PROD_KEYS (required)
+workflows:
+  team-sonic-racing:
+    name: Team Sonic Racing IPA (No-BC)
+    instance_type: mac_mini_m2
+    max_build_duration: 90
+    environment:
+      xcode: latest
+      groups:
+        - tsr_secrets
+      vars:
+        FRAMEGEN: "1"   # 1 = frame generation on, 0 = off. Change it when you start a build.
+    scripts:
+      - name: Write keys and check them first (cheap early stop)
+        script: |
+          set -euo pipefail
+          test -n "${PROD_KEYS:-}" || { echo "PROD_KEYS is empty"; exit 1; }
+          test -n "${TSR_BASE_URL:-}" || { echo "TSR_BASE_URL is empty"; exit 1; }
+          printf '%s\n' "$PROD_KEYS" > "$CM_BUILD_DIR/prod.keys"
+          chmod 600 "$CM_BUILD_DIR/prod.keys"
+          LINES="$(wc -l < "$CM_BUILD_DIR/prod.keys" | tr -d ' ')"
+          echo "prod.keys lines: $LINES"
+          grep -q '^header_key' "$CM_BUILD_DIR/prod.keys" || { echo "prod.keys looks wrong: no header_key line. Re-paste the full file text into PROD_KEYS."; exit 1; }
+          test "$LINES" -ge 20 || { echo "prod.keys has too few lines ($LINES). The paste probably lost its line breaks."; exit 1; }
+
+      - name: Show Xcode and pick 27.2 if it is installed
+        script: |
+          set +e
+          xcodebuild -version
+          ls -d /Applications/Xcode* 2>/dev/null
+          for x in /Applications/Xcode-27.2*.app /Applications/Xcode_27.2*.app; do
+            if [ -d "$x" ]; then sudo xcode-select -s "$x" && echo "Selected $x"; break; fi
+          done
+          xcodebuild -version
+          exit 0
+
+      - name: Clone nxnative No-BC fork (branch, not a pinned commit)
+        script: |
+          set -euo pipefail
+          git clone --depth 1 --branch no-bc https://github.com/mianmuhammadse/nxnative.git "$CM_BUILD_DIR/nxnative"
+          git -C "$CM_BUILD_DIR/nxnative" log -1 --oneline
+
+      - name: Check nxnative has a Team Sonic Racing profile
+        script: |
+          set +e
+          cd "$CM_BUILD_DIR/nxnative"
+          echo "=== Game profiles ==="; ls dm/games
+          echo "=== Profiles mentioning Team Sonic Racing ==="
+          grep -rIl -i "team sonic racing\|teamsonicracing" dm/games docs 2>/dev/null | head -20
+          exit 0
+
+      - name: Install build tools
+        script: |
+          set -euo pipefail
+          xcodebuild -downloadComponent MetalToolchain
+          brew install python@3.12 xcodegen zstd glslang
+          "$(brew --prefix python@3.12)/bin/python3.12" -m venv "$CM_BUILD_DIR/nx-venv"
+          "$CM_BUILD_DIR/nx-venv/bin/python" -m pip install --upgrade pip
+          "$CM_BUILD_DIR/nx-venv/bin/python" -m pip install lz4 "capstone>=5,<6" fonttools nsz zbic backports.zstd gdown
+
+      - name: Download base, update and DLC
+        script: |
+          set -euo pipefail
+          GAME_DIR="$CM_BUILD_DIR/team_sonic_racing"
+          DLC_DIR="$CM_BUILD_DIR/dlc-download"
+          mkdir -p "$GAME_DIR" "$DLC_DIR"
+          GDOWN="$CM_BUILD_DIR/nx-venv/bin/gdown"
+          "$GDOWN" --fuzzy "$TSR_BASE_URL" -O "$GAME_DIR/"
+          if [ -n "${TSR_UPDATE_URL:-}" ]; then "$GDOWN" --fuzzy "$TSR_UPDATE_URL" -O "$GAME_DIR/"; else echo "No update link"; fi
+          if [ -n "${TSR_DLC_FOLDER_URL:-}" ]; then
+            "$GDOWN" --folder "$TSR_DLC_FOLDER_URL" -O "$DLC_DIR"
+            find "$DLC_DIR" -type f \( -iname '*.nsp' -o -iname '*.nsz' -o -iname '*.xci' -o -iname '*.xcz' \) -exec cp {} "$GAME_DIR/" \;
+          else echo "No DLC link"; fi
+          ls -lh "$GAME_DIR"
+          test "$(find "$GAME_DIR" -maxdepth 1 -type f | wc -l | tr -d ' ')" -gt 0
+          df -h /
+
+      - name: Build unsigned IPA with frame generation setting
+        script: |
+          set -euo pipefail
+          cd "$CM_BUILD_DIR/nxnative"
+          PY="$CM_BUILD_DIR/nx-venv/bin/python"
+          "$PY" scripts/build_ipa_from_nsp.py --help | grep -q -- '--env-file' || { echo "This nxnative version has no --env-file option"; exit 1; }
+          printf 'DM_NO_BC_ASTC=all\nDM_PSO_PREBUILD=1\nDM_FRAMEGEN=%s\n' "$FRAMEGEN" > "$CM_BUILD_DIR/record.env"
+          cat "$CM_BUILD_DIR/record.env"
+          "$PY" scripts/build_ipa_from_nsp.py "$CM_BUILD_DIR/team_sonic_racing" -k "$CM_BUILD_DIR/prod.keys" --allow-other-metal --env-file "$CM_BUILD_DIR/record.env" -o "$CM_BUILD_DIR/Team-Sonic-Racing.ipa"
+          ls -lh "$CM_BUILD_DIR/Team-Sonic-Racing.ipa"
+
+      - name: Put the IPA inside a zip
+        script: |
+          set -euo pipefail
+          cd "$CM_BUILD_DIR"
+          test -s Team-Sonic-Racing.ipa
+          # -0 = store only: an IPA is already compressed, so this is fast and does not change its size much
+          zip -0 Team-Sonic-Racing.zip Team-Sonic-Racing.ipa
+          unzip -l Team-Sonic-Racing.zip
+          ls -lh Team-Sonic-Racing.zip
+
+      - name: Remove keys
+        ignore_failure: true
+        script: rm -f "$CM_BUILD_DIR/prod.keys"
+
+    artifacts:
+      - Team-Sonic-Racing.zip
+      - team_sonic_racing/*_build/logs/**
